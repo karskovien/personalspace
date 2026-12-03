@@ -10,7 +10,7 @@ function base64url(data) {
 
 async function getGoogleToken() {
   const email = process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL;
-  const key = process.env.GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY.replace(/\\n/g, "\n");
+  const key = (process.env.GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY || "").replace(/\\n/g, "\n");
   const now = Math.floor(Date.now() / 1000);
 
   const header = base64url({ alg: "RS256", typ: "JWT" });
