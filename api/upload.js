@@ -36,10 +36,8 @@ async function getGoogleToken() {
     })
   });
 
-  const data = await response.json();
-  if (!response.ok) throw new Error("Google authentication failed");
-  return data.access_token;
-}
+  const result = await upload.json();
+if (!upload.ok) throw new Error(result.error?.message || JSON.stringify(result));
 
 module.exports = async (req, res) => {
   if (req.method !== "POST") {
