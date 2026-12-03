@@ -1095,7 +1095,27 @@ async function sbUploadPendingFiles(){
       const ext=(mime.split('/')[1]||'jpg').toLowerCase().replace(/[^a-z0-9]/g,'')||'bin';
       const path=String(g.id)+'.'+ext;
       g.mime=mime;g.type=mime;
-      g.src=await sbUpload('gallery',path,blob);
+      const base64=await new Promise((resolve,reject)=>{
+  const reader=new FileReader();
+  reader.onload=()=>resolve(reader.result.split(',')[1]);
+  reader.onerror=reject;
+  reader.readAsDataURL(blob);
+});
+const res=await fetch('/api/upload',{
+  method:'POST',
+  headers:{
+    'Content-Type':'application/json',
+    'Authorization':'Bearer '+SB_TOKEN
+  },
+  body:JSON.stringify({
+    image:base64,
+    mimeType:mime,
+    fileName:path
+  })
+});
+const result=await res.json();
+if(!res.ok)throw new Error(result.error||'Upload gagal');
+g.src=result.url;
       
       B.delete(g.bk);g.bk='';
     }
