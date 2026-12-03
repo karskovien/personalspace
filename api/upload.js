@@ -1,3 +1,4 @@
+
 const crypto = require("crypto");
 
 const SUPABASE_URL = "https://mmgaycwwfcpvupcmzybk.supabase.co";
@@ -10,10 +11,20 @@ function base64url(data) {
 
 async function getGoogleToken() {
   const email = process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL;
-  const key = (process.env.GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY || "").replace(/\\n/g, "\n");
+  const rawKey = process.env.GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY;
+  const key = (rawKey || "").replace(/\\n/g, "\n");
+
+  if (!email || !key) {
+    throw new Error("Google service account environment variables are missing");
+  }
+
   const now = Math.floor(Date.now() / 1000);
 
-  const header = base64url({ alg: "RS256", typ: "JWT" });
+  const header = base64url({
+    alg: "RS256",
+    typ: "JWT"
+  });
+
   const claim = base64url({
     iss: email,
     scope: "https://www.googleapis.com/auth/drive",
@@ -23,25 +34,55 @@ async function getGoogleToken() {
   });
 
   const unsigned = `${header}.${claim}`;
-  const signature = crypto.createSign("RSA-SHA256")
+
+  const signature = crypto
+    .createSign("RSA-SHA256")
     .update(unsigned)
     .sign(key, "base64url");
 
-  const response = await fetch("https://oauth2.googleapis.com/token", {
-    method: "POST",
-    headers: { "Content-Type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({
-      grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer",
-      assertion: `${unsigned}.${signature}`
-    })
-  });
+  const response = await fetch(
+    "https://oauth2.googleapis.com/token",
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/x-www-form-urlencoded"
+      },
+      body: new URLSearchParams({
+        grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer",
+        assertion: `${unsigned}.${signature}`
+      })
+    }
+  );
 
-  const result = await upload.json();
-if (!upload.ok) throw new Error(result.error?.message || JSON.stringify(result));
+  const text = await response.text();
+
+  let data;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    throw new Error("Google authentication returned an invalid response");
+  }
+
+  if (!response.ok) {
+    throw new Error(
+      data.error_description ||
+      data.error?.message ||
+      JSON.stringify(data)
+    );
+  }
+
+  if (!data.access_token) {
+    throw new Error("Google access token was not returned");
+  }
+
+  return data.access_token;
+}
 
 module.exports = async (req, res) => {
   if (req.method !== "POST") {
-    return res.status(405).json({ error: "Method not allowed" });
+    return res.status(405).json({
+      error: "Method not allowed"
+    });
   }
 
   try {
@@ -49,42 +90,65 @@ module.exports = async (req, res) => {
     const accessToken = auth.replace(/^Bearer\s+/i, "");
 
     if (!accessToken) {
-      return res.status(401).json({ error: "Login required" });
+      return res.status(401).json({
+        error: "Login required"
+      });
     }
 
-    const userResponse = await fetch(`${SUPABASE_URL}/auth/v1/user`, {
-      headers: {
-        apikey: SUPABASE_KEY,
-        Authorization: `Bearer ${accessToken}`
+    const userResponse = await fetch(
+      `${SUPABASE_URL}/auth/v1/user`,
+      {
+        headers: {
+          apikey: SUPABASE_KEY,
+          Authorization: `Bearer ${accessToken}`
+        }
       }
-    });
+    );
 
     const user = await userResponse.json();
 
     if (!userResponse.ok || user.email !== ADMIN_EMAIL) {
-      return res.status(403).json({ error: "Access denied" });
+      return res.status(403).json({
+        error: "Access denied"
+      });
     }
 
-    const { image, mimeType, fileName } =
-      typeof req.body === "string" ? JSON.parse(req.body) : req.body;
+    const body =
+      typeof req.body === "string"
+        ? JSON.parse(req.body)
+        : req.body;
+
+    const { image, mimeType, fileName } = body || {};
 
     if (!image || !mimeType || !fileName) {
-      return res.status(400).json({ error: "Incomplete image data" });
+      return res.status(400).json({
+        error: "Incomplete image data"
+      });
+    }
+
+    const folderId = process.env.GOOGLE_DRIVE_FOLDER_ID;
+
+    if (!folderId) {
+      throw new Error("Google Drive folder ID is missing");
     }
 
     const token = await getGoogleToken();
+
     const boundary = "karzkajet_boundary";
     const fileBuffer = Buffer.from(image, "base64");
 
     const metadata = {
       name: fileName,
-      parents: [process.env.GOOGLE_DRIVE_FOLDER_ID]
+      parents: [folderId]
     };
 
-    const body = Buffer.concat([
+    const uploadBody = Buffer.concat([
       Buffer.from(
-        `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(metadata)}\r\n` +
-        `--${boundary}\r\nContent-Type: ${mimeType}\r\n\r\n`
+        `--${boundary}\r\n` +
+        `Content-Type: application/json; charset=UTF-8\r\n\r\n` +
+        `${JSON.stringify(metadata)}\r\n` +
+        `--${boundary}\r\n` +
+        `Content-Type: ${mimeType}\r\n\r\n`
       ),
       fileBuffer,
       Buffer.from(`\r\n--${boundary}--`)
@@ -98,14 +162,31 @@ module.exports = async (req, res) => {
           Authorization: `Bearer ${token}`,
           "Content-Type": `multipart/related; boundary=${boundary}`
         },
-        body
+        body: uploadBody
       }
     );
 
-    const result = await upload.json();
-    if (!upload.ok) throw new Error("Drive upload failed");
+    const uploadText = await upload.text();
 
-    await fetch(
+    let result;
+    try {
+      result = JSON.parse(uploadText);
+    } catch {
+      throw new Error("Google Drive returned an invalid response");
+    }
+
+    if (!upload.ok) {
+      throw new Error(
+        result.error?.message ||
+        JSON.stringify(result)
+      );
+    }
+
+    if (!result.id) {
+      throw new Error("Google Drive did not return a file ID");
+    }
+
+    const permission = await fetch(
       `https://www.googleapis.com/drive/v3/files/${result.id}/permissions`,
       {
         method: "POST",
@@ -113,15 +194,30 @@ module.exports = async (req, res) => {
           Authorization: `Bearer ${token}`,
           "Content-Type": "application/json"
         },
-        body: JSON.stringify({ role: "reader", type: "anyone" })
+        body: JSON.stringify({
+          role: "reader",
+          type: "anyone"
+        })
       }
     );
+
+    if (!permission.ok) {
+      const permissionError = await permission.text();
+      throw new Error(
+        `Drive permission failed: ${permissionError}`
+      );
+    }
 
     return res.status(200).json({
       success: true,
       url: `https://drive.google.com/uc?export=view&id=${result.id}`
     });
+
   } catch (error) {
-    return res.status(500).json({ error: error.message });
+    console.error("UPLOAD ERROR:", error);
+
+    return res.status(500).json({
+      error: error.message || "Internal server error"
+    });
   }
 };
